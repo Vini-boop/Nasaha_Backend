@@ -372,9 +372,198 @@ async function sendCredentialsEmail(email, name, password) {
 }
 
 /* ─────────────────────────────────────────────────────────────
+   sendCommentNotification
+   Sends an email to the writer when a new comment is posted on their makala.
+───────────────────────────────────────────────────────────── */
+async function sendCommentNotification(email, authorName, articleTitle, commenterName, commentText) {
+  if (!smtpReady()) return;
+
+  try {
+    const body = /* html */`
+      <!-- Title row -->
+      <table cellpadding="0" cellspacing="0" width="100%" style="margin-bottom:20px;">
+        <tr>
+          <td>
+            ${badge('Maoni Mapya', '#38BDF8')}
+            <h2 style="margin:12px 0 0;font-size:20px;font-weight:800;
+                       color:#F8FAFC;letter-spacing:-0.02em;line-height:1.3;">
+              Hujambo ${authorName},
+            </h2>
+          </td>
+        </tr>
+      </table>
+
+      <!-- Message -->
+      <p style="margin:0 0 24px;font-size:15px;color:#94A3B8;line-height:1.7;">
+        Umepokea maoni mapya kwenye makala yako <strong>"${articleTitle}"</strong> kutoka kwa <strong>${commenterName}</strong>.
+      </p>
+
+      <!-- Comment box -->
+      ${infoBox([
+      ['Maoni', commentText]
+    ])}
+
+      <!-- CTA -->
+      ${ctaButton(`${APP_URL}`, 'Fungua Dashibodi')}
+    `;
+
+    await transporter.sendMail({
+      from: `"NasahaApp" <${process.env.SMTP_USER}>`,
+      to: email,
+      subject: `[NasahaApp] Maoni Mapya Kwenye Makala Yako`,
+      html: buildEmail(body),
+      text: `Hujambo ${authorName},\n\nUmepokea maoni mapya kwenye makala yako "${articleTitle}" kutoka kwa ${commenterName}.\n\nMaoni:\n${commentText}\n\nIngia kwenye dashibodi ili kuona zaidi.`,
+    });
+
+    console.log(`[emailService] Comment notification sent to ${email}`);
+  } catch (err) {
+    console.error('[emailService] Failed to send comment notification:', err.message);
+  }
+}
+
+/* ─────────────────────────────────────────────────────────────
+   sendLikeMilestoneNotification
+   Sends an email to the writer when their content reaches a
+   multiple of 10 likes (10, 20, 30, …).
+   contentType: 'makala' | 'dibaji'
+───────────────────────────────────────────────────────────── */
+async function sendLikeMilestoneNotification(email, authorName, contentTitle, likes, contentType) {
+  if (!smtpReady()) return;
+
+  const isArticle = contentType === 'makala';
+  const contentLabel = isArticle ? 'Makala' : 'Dibaji';
+  const firstName = authorName.split(' ')[0];
+
+  try {
+    const body = /* html */`
+      <!-- Title row -->
+      <table cellpadding="0" cellspacing="0" width="100%" style="margin-bottom:20px;">
+        <tr>
+          <td>
+            ${badge('Mafanikio ya Likes', '#F59E0B')}
+            <h2 style="margin:12px 0 0;font-size:20px;font-weight:800;
+                       color:#F8FAFC;letter-spacing:-0.02em;line-height:1.3;">
+              Hongera ${firstName}! 🎉
+            </h2>
+          </td>
+        </tr>
+      </table>
+
+      <!-- Message -->
+      <p style="margin:0 0 24px;font-size:15px;color:#94A3B8;line-height:1.7;">
+        ${contentLabel} yako <strong style="color:#F8FAFC;">"${contentTitle}"</strong>
+        imefikisha jumla ya <strong style="color:#F59E0B;">${likes} likes</strong>!
+        Wasomaji wanaipenda kazi yako — endelea hivyo!
+      </p>
+
+      <!-- Stats box -->
+      ${infoBox([
+      [contentLabel, contentTitle],
+      ['Likes Zilizofikiwa', `${likes} 👍`],
+      ['Tarehe', new Date().toLocaleString('sw', {
+        weekday: 'long', year: 'numeric', month: 'long',
+        day: 'numeric', hour: '2-digit', minute: '2-digit',
+      })],
+    ])}
+
+      <!-- CTA -->
+      ${ctaButton(APP_URL, 'Angalia Dashibodi →')}
+
+      <p style="margin:20px 0 0;font-size:12px;color:#475569;text-align:center;line-height:1.6;">
+        Arifa hii inatumwa kila unapofika kiwango kipya cha likes (10, 20, 30…).
+      </p>
+    `;
+
+    await transporter.sendMail({
+      from: `"NasahaApp" <${process.env.SMTP_USER}>`,
+      to: email,
+      subject: `[NasahaApp] ${contentLabel} Yako Imefikisha ${likes} Likes! 🎉`,
+      html: buildEmail(body),
+      text: [
+        `Hongera ${authorName}!`,
+        '',
+        `${contentLabel} yako "${contentTitle}" imefikisha ${likes} likes!`,
+        '',
+        `Ingia kwenye dashibodi kuona zaidi: ${APP_URL}`,
+        '',
+        `© ${new Date().getFullYear()} NasahaApp`,
+      ].join('\n'),
+    });
+
+    console.log(`[emailService] Like milestone (${likes}) notification sent to ${email}`);
+  } catch (err) {
+    console.error('[emailService] Failed to send like milestone notification:', err.message);
+  }
+}
+
+/* ─────────────────────────────────────────────────────────────
+   sendDibajiCommentNotification
+   Sends an email to the writer when a new comment is posted
+   on their dibaji (one-on-one, same pattern as makala comments).
+───────────────────────────────────────────────────────────── */
+async function sendDibajiCommentNotification(email, authorName, dibajiExcerpt, commenterName, commentText) {
+  if (!smtpReady()) return;
+
+  try {
+    const body = /* html */`
+      <!-- Title row -->
+      <table cellpadding="0" cellspacing="0" width="100%" style="margin-bottom:20px;">
+        <tr>
+          <td>
+            ${badge('Maoni Mapya', '#38BDF8')}
+            <h2 style="margin:12px 0 0;font-size:20px;font-weight:800;
+                       color:#F8FAFC;letter-spacing:-0.02em;line-height:1.3;">
+              Hujambo ${authorName},
+            </h2>
+          </td>
+        </tr>
+      </table>
+
+      <!-- Message -->
+      <p style="margin:0 0 24px;font-size:15px;color:#94A3B8;line-height:1.7;">
+        Umepokea maoni mapya kwenye dibaji yako
+        <strong style="color:#F8FAFC;">"${dibajiExcerpt}"</strong>
+        kutoka kwa <strong style="color:#F8FAFC;">${commenterName}</strong>.
+      </p>
+
+      <!-- Comment box -->
+      ${infoBox([
+      ['Maoni', commentText],
+    ])}
+
+      <!-- CTA -->
+      ${ctaButton(APP_URL, 'Fungua Dashibodi')}
+    `;
+
+    await transporter.sendMail({
+      from: `"NasahaApp" <${process.env.SMTP_USER}>`,
+      to: email,
+      subject: `[NasahaApp] Maoni Mapya Kwenye Dibaji Yako`,
+      html: buildEmail(body),
+      text: [
+        `Hujambo ${authorName},`,
+        '',
+        `Umepokea maoni mapya kwenye dibaji yako "${dibajiExcerpt}" kutoka kwa ${commenterName}.`,
+        '',
+        `Maoni:\n${commentText}`,
+        '',
+        `Ingia kwenye dashibodi ili kuona zaidi: ${APP_URL}`,
+      ].join('\n'),
+    });
+
+    console.log(`[emailService] Dibaji comment notification sent to ${email}`);
+  } catch (err) {
+    console.error('[emailService] Failed to send dibaji comment notification:', err.message);
+  }
+}
+
+/* ─────────────────────────────────────────────────────────────
    EXPORTS
 ───────────────────────────────────────────────────────────── */
 module.exports = {
   sendAdminNotification,
   sendCredentialsEmail,
+  sendCommentNotification,
+  sendLikeMilestoneNotification,
+  sendDibajiCommentNotification,
 };

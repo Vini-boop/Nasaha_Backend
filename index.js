@@ -16,7 +16,7 @@ const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
 const { Expo } = require('expo-server-sdk');
 let expo = new Expo();
-const { sendAdminNotification, sendCredentialsEmail } = require('./emailService');
+const { sendAdminNotification, sendCredentialsEmail, sendCommentNotification, sendLikeMilestoneNotification, sendDibajiCommentNotification } = require('./emailService');
 const { getOrComputeRotation } = require('./dibajiRotation');
 const authLib = require('./middleware/auth');
 const verifyTokenBase = authLib.verifyToken;
@@ -81,6 +81,7 @@ pool.query(`
     "createdAt" TIMESTAMP DEFAULT CURRENT_TIMESTAMP
   );
   ALTER TABLE users ADD COLUMN IF NOT EXISTS current_session TEXT;
+  ALTER TABLE notifications ADD COLUMN IF NOT EXISTS user_id TEXT REFERENCES users(id) ON DELETE CASCADE;
   
   ALTER TABLE dibaji ADD COLUMN IF NOT EXISTS likes INTEGER DEFAULT 0;
   ALTER TABLE dibaji ADD COLUMN IF NOT EXISTS user_id TEXT REFERENCES users(id) ON DELETE SET NULL;
@@ -149,13 +150,40 @@ pool.query(`
   }
 }).catch(err => console.error("Error creating tables:", err));
 
-async function createNotification(message, type) {
+async function createNotification(message, type, userId = null) {
   try {
     const nid = uuidv4();
-    await pool.query('INSERT INTO notifications (id, message, type) VALUES ($1, $2, $3)', [nid, message, type]);
+    await pool.query('INSERT INTO notifications (id, message, type, user_id) VALUES ($1, $2, $3, $4)', [nid, message, type, userId]);
     await sendAdminNotification('NasahaApp Alert: ' + type, message);
   } catch (e) {
     console.error("Failed to create notification:", e);
+  }
+}
+
+async function sendMassPushNotification(title, body, type, id) {
+  try {
+    const tokensRes = await pool.query('SELECT token FROM push_tokens');
+    if (tokensRes.rows.length === 0) return;
+    let messages = [];
+    for (let row of tokensRes.rows) {
+      messages.push({
+        to: row.token,
+        sound: 'default',
+        title: title,
+        body: body,
+        data: { type, id },
+      });
+    }
+    let chunks = expo.chunkPushNotifications(messages);
+    for (let chunk of chunks) {
+      try {
+        await expo.sendPushNotificationsAsync(chunk);
+      } catch (error) {
+        console.error('Push chunk error:', error);
+      }
+    }
+  } catch (err) {
+    console.error("Error sending push notifications:", err);
   }
 }
 
@@ -267,14 +295,15 @@ app.post('/api/dibaji', verifyToken, async (req, res) => {
   const createdAt = new Date().toISOString();
   try {
     const result = await pool.query(`
-      INSERT INTO dibaji (id, text, meaning, source, "enText", "enMeaning", "createdAt")
-      VALUES ($1, $2, $3, $4, $5, $6, $7)
+      INSERT INTO dibaji (id, text, meaning, source, "enText", "enMeaning", "createdAt", user_id)
+      VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
       RETURNING *
-    `, [id, text.trim(), meaning.trim(), (source || 'Dibaji za leo').trim(), enText?.trim() || '', enMeaning?.trim() || '', createdAt]);
+    `, [id, text.trim(), meaning.trim(), (source || 'Dibaji za leo').trim(), enText?.trim() || '', enMeaning?.trim() || '', createdAt, req.user.id]);
     cache.del('dibaji');
     // Invalidate date-keyed rotation cache so the new dibaji pool is seen immediately
     cache.keys().forEach(k => { if (k.startsWith('dibaji_current_')) cache.del(k); });
     await createNotification(`Dibaji mpya imeongezwa: "${text}"`, 'DIBAJI_ADDED');
+    await sendMassPushNotification('Dibaji Mpya Imeongezwa!', text.substring(0, 100) + (text.length > 100 ? '...' : ''), 'dibaji_added', id);
     res.status(201).json(result.rows[0]);
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -347,12 +376,13 @@ app.post('/api/methali', verifyToken, async (req, res) => {
   const createdAt = new Date().toISOString();
   try {
     const result = await pool.query(`
-      INSERT INTO methali (id, methali, meaning, lesson, category, image, "createdAt")
-      VALUES ($1, $2, $3, $4, $5, $6, $7)
+      INSERT INTO methali (id, methali, meaning, lesson, category, image, "createdAt", user_id)
+      VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
       RETURNING *
-    `, [id, methali.trim(), meaning.trim(), lesson?.trim() || '', category?.trim() || 'Jumla', image?.trim() || 'https://images.unsplash.com/photo-1500382017468-9049fed747ef?auto=format&fit=crop&w=800&q=80', createdAt]);
+    `, [id, methali.trim(), meaning.trim(), lesson?.trim() || '', category?.trim() || 'Jumla', image?.trim() || 'https://images.unsplash.com/photo-1500382017468-9049fed747ef?auto=format&fit=crop&w=800&q=80', createdAt, req.user.id]);
     cache.del('methali');
     await createNotification(`Methali mpya imeongezwa: "${methali}"`, 'METHALI_ADDED');
+    await sendMassPushNotification('Methali Mpya Imeongezwa!', methali.substring(0, 100) + (methali.length > 100 ? '...' : ''), 'methali_added', id);
     res.status(201).json(result.rows[0]);
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -439,37 +469,13 @@ app.post('/api/makala', verifyToken, async (req, res) => {
 
   try {
     const result = await pool.query(`
-      INSERT INTO makala (id, title, content, excerpt, category, author, "readTime", image, date, published, "createdAt")
-      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+      INSERT INTO makala (id, title, content, excerpt, category, author, "readTime", image, date, published, "createdAt", user_id)
+      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
       RETURNING *
-    `, [id, title.trim(), content.trim(), excerpt?.trim() || content.trim().slice(0, 120) + '...', category?.trim() || 'Jumla', author?.trim() || 'Mwandishi', readTime?.trim() || '3 min', image?.trim() || 'https://images.unsplash.com/photo-1517048676732-d65bc937f952?auto=format&fit=crop&w=800&q=80', dateStr, true, createdAt]);
+    `, [id, title.trim(), content.trim(), excerpt?.trim() || content.trim().slice(0, 120) + '...', category?.trim() || 'Jumla', author?.trim() || 'Mwandishi', readTime?.trim() || '3 min', image?.trim() || 'https://images.unsplash.com/photo-1517048676732-d65bc937f952?auto=format&fit=crop&w=800&q=80', dateStr, true, createdAt, req.user.id]);
     cache.del(['makala_published', 'makala_all']);
     await createNotification(`Makala mpya imeongezwa: "${title}"`, 'MAKALA_ADDED');
-
-    // SEND PUSH NOTIFICATIONS
-    try {
-      const tokensRes = await pool.query('SELECT token FROM push_tokens');
-      let messages = [];
-      for (let row of tokensRes.rows) {
-        messages.push({
-          to: row.token,
-          sound: 'default',
-          title: 'Makala Mpya Imeongezwa!',
-          body: title.trim(),
-          data: { type: 'new_makala', id: id },
-        });
-      }
-      let chunks = expo.chunkPushNotifications(messages);
-      for (let chunk of chunks) {
-        try {
-          await expo.sendPushNotificationsAsync(chunk);
-        } catch (error) {
-          console.error(error);
-        }
-      }
-    } catch (pushErr) {
-      console.error("Error sending push notifications:", pushErr);
-    }
+    await sendMassPushNotification('Makala Mpya Imeongezwa!', title.trim(), 'new_makala', id);
 
     res.status(201).json(result.rows[0]);
   } catch (err) {
@@ -529,18 +535,31 @@ app.post('/api/makala/:id/like', async (req, res) => {
   try {
     const makalaId = req.params.id;
     const result = await pool.query(
-      'UPDATE makala SET likes = likes + 1 WHERE id = $1 RETURNING title, likes',
+      `UPDATE makala SET likes = likes + 1 WHERE id = $1
+       RETURNING title, likes, user_id, author`,
       [makalaId]
     );
     if (result.rows.length === 0) return res.status(404).json({ error: 'Makala not found' });
 
-    const { title, likes } = result.rows[0];
+    const { title, likes, user_id, author } = result.rows[0];
     cache.del(['makala_published', 'makala_all']);
 
-    // Notifications for milestones
     if (likes === 1 || likes % 10 === 0) {
       const message = `Makala "${title}" imefikisha likes ${likes}!`;
-      await createNotification(message, 'makala_like');
+      await createNotification(message, 'makala_like', user_id);
+
+      // Email the writer at every multiple of 10
+      if (likes % 10 === 0) {
+        // Prefer user_id FK; fall back to matching by author name
+        const writerRes = user_id
+          ? await pool.query('SELECT email, name FROM users WHERE id = $1', [user_id])
+          : await pool.query('SELECT email, name FROM users WHERE name = $1 LIMIT 1', [author]);
+
+        if (writerRes.rows.length > 0) {
+          const { email, name } = writerRes.rows[0];
+          await sendLikeMilestoneNotification(email, name, title, likes, 'makala');
+        }
+      }
     }
 
     res.json({ likes });
@@ -570,7 +589,12 @@ app.post('/api/makala/:id/comments', async (req, res) => {
     if (!user_name || user_name.trim() === '') user_name = 'Msomaji';
 
     // Verify makala exists
-    const mRes = await pool.query('SELECT title FROM makala WHERE id = $1', [makalaId]);
+    const mRes = await pool.query(`
+      SELECT m.title, m.author, m.user_id, u.email as author_email, u.name as author_name
+      FROM makala m
+      LEFT JOIN users u ON m.user_id = u.id
+      WHERE m.id = $1
+    `, [makalaId]);
     if (mRes.rows.length === 0) return res.status(404).json({ error: 'Makala not found' });
 
     const commentId = uuidv4();
@@ -579,9 +603,28 @@ app.post('/api/makala/:id/comments', async (req, res) => {
       [commentId, makalaId, user_name, comment]
     );
 
-    const title = mRes.rows[0].title;
+    const { title, author, user_id: makalaUserId } = mRes.rows[0];
+    let author_email = mRes.rows[0].author_email;
+    let author_name = mRes.rows[0].author_name || author || 'Mwandishi';
+
+    // Fallback: look up writer by author name if user_id FK was not set
+    if (!author_email && author) {
+      const fallback = await pool.query(
+        'SELECT email, name FROM users WHERE name = $1 LIMIT 1',
+        [author]
+      );
+      if (fallback.rows.length > 0) {
+        author_email = fallback.rows[0].email;
+        author_name = fallback.rows[0].name;
+      }
+    }
+
     const message = `Maoni mapya kwenye makala "${title}" kutoka kwa ${user_name}.`;
-    await createNotification(message, 'makala_comment');
+    await createNotification(message, 'makala_comment', makalaUserId);
+
+    if (author_email) {
+      await sendCommentNotification(author_email, author_name, title, user_name, comment);
+    }
 
     res.status(201).json(result.rows[0]);
   } catch (err) {
@@ -597,17 +640,32 @@ app.post('/api/dibaji/:id/like', async (req, res) => {
   try {
     const dibajiId = req.params.id;
     const result = await pool.query(
-      'UPDATE dibaji SET likes = likes + 1 WHERE id = $1 RETURNING text, likes',
+      `UPDATE dibaji SET likes = likes + 1 WHERE id = $1
+       RETURNING text, likes, user_id, source`,
       [dibajiId]
     );
     if (result.rows.length === 0) return res.status(404).json({ error: 'Dibaji not found' });
 
-    const { text, likes } = result.rows[0];
+    const { text, likes, user_id, source } = result.rows[0];
     cache.del(['dibaji']);
 
     if (likes === 1 || likes % 10 === 0) {
-      const message = `Dibaji "${text.substring(0, 20)}..." imefikisha likes ${likes}!`;
-      await createNotification(message, 'dibaji_like');
+      const excerpt = text.substring(0, 40) + (text.length > 40 ? '...' : '');
+      const message = `Dibaji "${excerpt}" imefikisha likes ${likes}!`;
+      await createNotification(message, 'dibaji_like', user_id);
+
+      // Email the writer at every multiple of 10
+      if (likes % 10 === 0) {
+        // Prefer user_id FK; fall back to matching by source (writer name)
+        const writerRes = user_id
+          ? await pool.query('SELECT email, name FROM users WHERE id = $1', [user_id])
+          : await pool.query('SELECT email, name FROM users WHERE name = $1 LIMIT 1', [source]);
+
+        if (writerRes.rows.length > 0) {
+          const { email, name } = writerRes.rows[0];
+          await sendLikeMilestoneNotification(email, name, excerpt, likes, 'dibaji');
+        }
+      }
     }
 
     res.json({ likes });
@@ -636,7 +694,12 @@ app.post('/api/dibaji/:id/comments', async (req, res) => {
     if (!comment) return res.status(400).json({ error: 'Comment is required' });
     if (!user_name || user_name.trim() === '') user_name = 'Msomaji';
 
-    const mRes = await pool.query('SELECT text FROM dibaji WHERE id = $1', [dibajiId]);
+    const mRes = await pool.query(`
+      SELECT d.text, d.source, d.user_id, u.email AS author_email, u.name AS author_name
+      FROM dibaji d
+      LEFT JOIN users u ON d.user_id = u.id
+      WHERE d.id = $1
+    `, [dibajiId]);
     if (mRes.rows.length === 0) return res.status(404).json({ error: 'Dibaji not found' });
 
     const commentId = uuidv4();
@@ -645,9 +708,30 @@ app.post('/api/dibaji/:id/comments', async (req, res) => {
       [commentId, dibajiId, user_name, comment]
     );
 
-    const text = mRes.rows[0].text;
-    const message = `Maoni mapya kwenye dibaji "${text.substring(0, 20)}..." kutoka kwa ${user_name}.`;
-    await createNotification(message, 'dibaji_comment');
+    const { text, source, user_id: dibajiUserId } = mRes.rows[0];
+    let author_email = mRes.rows[0].author_email;
+    let writerName = mRes.rows[0].author_name || 'Mwandishi';
+    const excerpt = text.substring(0, 40) + (text.length > 40 ? '...' : '');
+
+    // Fallback: look up writer by source (writer name) if user_id FK was not set
+    if (!author_email && source) {
+      const fallback = await pool.query(
+        'SELECT email, name FROM users WHERE name = $1 LIMIT 1',
+        [source]
+      );
+      if (fallback.rows.length > 0) {
+        author_email = fallback.rows[0].email;
+        writerName = fallback.rows[0].name;
+      }
+    }
+
+    const message = `Maoni mapya kwenye dibaji "${excerpt}" kutoka kwa ${user_name}.`;
+    await createNotification(message, 'dibaji_comment', dibajiUserId);
+
+    // Notify the writer one-on-one
+    if (author_email) {
+      await sendDibajiCommentNotification(author_email, writerName, excerpt, user_name, comment);
+    }
 
     res.status(201).json(result.rows[0]);
   } catch (err) {
@@ -683,23 +767,66 @@ app.put('/api/settings', verifyToken, requireAdmin, async (req, res) => {
   }
 });
 
-app.get('/api/notifications', verifyToken, requireAdmin, async (req, res) => {
+app.get('/api/notifications', verifyToken, async (req, res) => {
   try {
-    const result = await pool.query('SELECT * FROM notifications ORDER BY "createdAt" DESC LIMIT 50');
+    const isAdmin = req.user.role?.toUpperCase() === 'ADMIN';
+    const query = isAdmin 
+      ? 'SELECT * FROM notifications ORDER BY "createdAt" DESC LIMIT 50'
+      : 'SELECT * FROM notifications WHERE user_id = $1 ORDER BY "createdAt" DESC LIMIT 50';
+    const params = isAdmin ? [] : [req.user.id];
+    const result = await pool.query(query, params);
     res.json(result.rows);
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
 });
 
-app.put('/api/notifications/read', verifyToken, requireAdmin, async (req, res) => {
+app.put('/api/notifications/read', verifyToken, async (req, res) => {
   try {
-    await pool.query('UPDATE notifications SET read = true WHERE read = false');
+    const isAdmin = req.user.role?.toUpperCase() === 'ADMIN';
+    if (isAdmin) {
+      await pool.query('UPDATE notifications SET read = true WHERE read = false');
+    } else {
+      await pool.query('UPDATE notifications SET read = true WHERE read = false AND user_id = $1', [req.user.id]);
+    }
     res.json({ success: true });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
 });
+
+app.get('/api/public-notifications', async (req, res) => {
+  try {
+    const result = await pool.query(`
+      SELECT id, message, type, "createdAt" 
+      FROM notifications 
+      WHERE type IN ('MAKALA_ADDED', 'DIBAJI_ADDED', 'METHALI_ADDED', 'ADMIN_ANNOUNCEMENT')
+      ORDER BY "createdAt" DESC 
+      LIMIT 30
+    `);
+    res.json(result.rows);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/admin/announcement', verifyToken, requireAdmin, async (req, res) => {
+  try {
+    const { message } = req.body;
+    if (!message) return res.status(400).json({ error: 'Message is required' });
+
+    // 1. Save to database
+    await createNotification(message, 'ADMIN_ANNOUNCEMENT');
+
+    // 2. Send Push Notifications
+    await sendMassPushNotification('Tangazo Kutoka Kwa Msimamizi', message.substring(0, 100) + (message.length > 100 ? '...' : ''), 'admin_announcement', null);
+
+    res.json({ success: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 
 // ══════════════════════════════════════════════════════════════════════════════
 // AUTHENTICATION & USERS

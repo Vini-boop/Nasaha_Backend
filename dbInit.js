@@ -78,6 +78,7 @@ async function initDB() {
     console.log('Altering makala table for likes and user_id...');
     await client.query('ALTER TABLE makala ADD COLUMN IF NOT EXISTS likes INTEGER DEFAULT 0;');
     await client.query('ALTER TABLE makala ADD COLUMN IF NOT EXISTS user_id TEXT REFERENCES users(id) ON DELETE SET NULL;');
+    await client.query('ALTER TABLE notifications ADD COLUMN IF NOT EXISTS user_id TEXT REFERENCES users(id) ON DELETE CASCADE;');
 
     console.log('Creating makala_comments table...');
     await client.query(`
